@@ -1,0 +1,81 @@
+\documentclass[border=6pt]{standalone}
+\usepackage{amsmath,amssymb}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,calc,backgrounds}
+\usepackage[scaled=0.92]{helvet}
+\renewcommand{\familydefault}{\sfdefault}
+\definecolor{ink}{HTML}{14213D}
+\definecolor{quiet}{HTML}{5A6475}
+\definecolor{eegc}{HTML}{2F5F9E}
+\definecolor{facec}{HTML}{3C8D5A}
+\definecolor{accent}{HTML}{C2621C}
+\definecolor{band}{HTML}{F3F1EA}
+\begin{document}
+\begin{tikzpicture}[
+  font=\small, text=ink, >={Stealth[length=2.4mm]},
+  box/.style={draw=quiet, line width=0.6pt, rounded corners=3pt, align=center, fill=white,
+              minimum height=17mm, inner sep=3pt, text width=#1, anchor=center},
+  box/.default=31mm,
+  eeg/.style={box=#1, draw=eegc, line width=1pt},
+  eeg/.default=31mm,
+  face/.style={box=#1, draw=facec, line width=1pt},
+  face/.default=31mm,
+  lab/.style={font=\scriptsize\bfseries, text=quiet, align=center},
+  note/.style={font=\scriptsize, text=quiet, align=center},
+  arr/.style={->, line width=0.8pt, draw=quiet},
+]
+% grid: columns x, rows y (cm)
+\def\xa{0}  \def\xb{4.15} \def\xc{8.3} \def\xd{12.45} \def\xe{16.6}
+\def\ya{0}  \def\yb{-2.7} \def\yc{-6.3}
+
+% ---------------- row A: EEG
+\node[eeg] (ein)  at (\xa,\ya) {\textbf{EEG trial}\\[2pt]\scriptsize DEAP: 32 ch, 60 s\\ \scriptsize AFFEC: 63 ch, $\sim$3 s};
+\node[eeg] (de)   at (\xb,\ya) {\textbf{Differential entropy}\\[2pt]\scriptsize $T$ segments $\times$ $C$ channels\\ \scriptsize $\times$ $B$ bands, minus the\\ \scriptsize trial's own \mbox{pre-stimulus} baseline};
+\node[eeg] (eenc) at (\xc,\ya) {\textbf{Spatial transformer}\\[2pt]\scriptsize electrode tokens + learned\\ \scriptsize electrode embedding; masks\\ \scriptsize absent electrodes $\rightarrow \mathbf{e}_t$};
+
+% ---------------- row B: face
+\node[face] (fin)  at (\xa,\yb) {\textbf{Face}\\[2pt]\scriptsize DEAP: video, 5 fps\\ \scriptsize AFFEC: action units\\ \scriptsize (OpenFace), 40 Hz};
+\node[face] (femb) at (\xb,\yb) {\textbf{Frame features} $\mathbf{x}_{t,k}$\\[2pt]\scriptsize DEAP: frozen FER ViT-B/16\\ \scriptsize AFFEC: AU + pose + gaze\\ \scriptsize + confidence $s_{t,k}$};
+\node[face] (fenc) at (\xc,\yb) {\textbf{Frame attention pool}\\[2pt]\scriptsize logit $+\log s_{t,k}$, valid\\ \scriptsize frames only $\rightarrow \mathbf{f}_t$\\ \scriptsize reliability $r_t=\tfrac{1}{F}\sum_k s_{t,k}$};
+
+% ---------------- fusion + gate (span rows A-B)
+\node[box, minimum height=44mm] (xatt) at (\xd,{(\ya+\yb)/2}) {\textbf{Cross-modal}\\\textbf{attention}\\[4pt]\scriptsize $\hat{\mathbf{e}}=\mathbf{e}+\mathrm{MHA}(\mathbf{e},[\mathbf{n};\mathbf{f}])$\\[3pt]\scriptsize $\hat{\mathbf{f}}=\mathbf{f}+\mathrm{MHA}(\mathbf{f},[\mathbf{n};\mathbf{e}])$\\[5pt]\scriptsize a learned null token $\mathbf{n}$\\ \scriptsize keeps attention defined\\ \scriptsize when a modality is absent};
+\node[box, minimum height=44mm, draw=accent, line width=1.6pt, fill=accent!8] (gate) at (\xe,{(\ya+\yb)/2}) {\textbf{Reliability gate}\\[4pt]\scriptsize $\boldsymbol{\alpha}_t=\mathrm{softmax}\big(g_e(\hat{\mathbf{e}}_t),$\\ \scriptsize $g_f([\hat{\mathbf{f}}_t;r_t])+\log r_t\big)$\\[4pt]\scriptsize $\mathbf{z}_t=\alpha^e_t\,\hat{\mathbf{e}}_t+\alpha^f_t\,\hat{\mathbf{f}}_t$\\[5pt]\scriptsize no face: $r_t=0\Rightarrow\alpha^f_t=0$};
+
+% ---------------- row C: right to left
+\node[box] (temp) at (\xe,\yc) {\textbf{Temporal transformer}\\[2pt]\scriptsize 2 layers over $\{\mathbf{z}_t\}_{t=1}^{T}$\\ \scriptsize + positional embedding};
+\node[box] (mil)  at (\xd,\yc) {\textbf{Gated-attention MIL}\\[2pt]\scriptsize segment weights $a_t$\\ \scriptsize $\mathbf{h}=\sum_t a_t\,\mathbf{z}_t$};
+\node[box, fill=ink, draw=ink, text=white] (y) at (\xc,\yc) {\textbf{Trial label} $\hat y$\\[2pt]\scriptsize DEAP: 2 or 4 classes\\ \scriptsize AFFEC: 3 classes};
+\node[box=70mm, dashed, align=left, minimum height=17mm] (train) at ({(\xa+\xb)/2},\yc) {\textbf{Training only}\\[2pt]
+\scriptsize $\cdot$ drop the face ($p$=0.3), face segments (0.15), EEG (0.1)\\
+\scriptsize \phantom{$\cdot$} and single electrodes (0.1), so one model fits any input\\
+\scriptsize $\cdot$ auxiliary EEG-only and face-only heads on $\mathbf{e}_t$, $\mathbf{f}_t$\\
+\scriptsize $\cdot$ loss $=\mathrm{CE}_w(\hat y)+0.3\,[\mathrm{CE}_w(\hat y_e)+\mathrm{CE}_w(\hat y_f)]$};
+
+% ---------------- arrows
+\draw[arr, draw=eegc]  (ein) -- (de);
+\draw[arr, draw=eegc]  (de) -- (eenc);
+\draw[arr, draw=facec] (fin) -- (femb);
+\draw[arr, draw=facec] (femb) -- (fenc);
+\draw[arr, draw=eegc]  (eenc.east) -- (eenc.east -| xatt.west);
+\draw[arr, draw=facec] (fenc.east) -- (fenc.east -| xatt.west);
+\draw[arr] (xatt) -- (gate);
+\coordinate (rr) at ($(fenc.south)+(0,-0.55)$);
+\draw[arr, draw=accent, dashed, line width=0.9pt] (fenc.south) -- (rr) -| ($(gate.south)+(-0.8,0)$);
+\node[note, text=accent, fill=white, inner sep=1pt] at ($(rr)+(2.1,0)$) {$r_t$};
+\draw[arr] ($(gate.south)+(0.8,0)$) -- ($(temp.north)+(0.8,0)$);
+\draw[arr] (temp) -- (mil);
+\draw[arr] (mil) -- (y);
+
+% ---------------- stage labels (one height per row)
+\foreach \x/\t in {\xa/{1\ \ Inputs}, \xb/{2\ \ Segment features}, \xc/{3\ \ Segment encoders}, \xd/{4\ \ Fusion}, \xe/{5\ \ Weighting}}
+  \node[lab] at (\x,1.25) {\t};
+\foreach \x/\t in {\xe/{6\ \ Across segments}, \xd/{7\ \ Trial pooling}, \xc/{8\ \ Output}}
+  \node[lab] at (\x,{\yc-1.2}) {\t};
+\node[note] at ({(\xa+\xb)/2},{\yc-1.45}) {per trial: $T=15\times4$ s (DEAP) or $3\times1$ s (AFFEC), $F=10$ frames per segment};
+
+\begin{scope}[on background layer]
+\fill[band, rounded corners=6pt] ($(train.south west)+(-0.15,-0.15)$) rectangle ($(train.north east)+(0.15,0.15)$);
+\end{scope}
+\end{tikzpicture}
+\end{document}

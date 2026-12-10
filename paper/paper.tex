@@ -1,0 +1,323 @@
+% ============================================================================
+%  RG-MMT: IEEE conference-format project report
+%  Compile on Overleaf (IEEEtran is built in). Locally, if IEEEtran.cls is
+%  missing, a plain two-column fallback is used so the file still compiles.
+%  >>> Every red TBD is an experiment result that has NOT been measured yet.
+%      Copy each from report_assets/summary_table.md after the Colab runs.
+%      Do not submit with any red text left. The model-cost numbers in
+%      Table "Model size and speed" WERE measured (see the table note).
+% ============================================================================
+\IfFileExists{IEEEtran.cls}{%
+  \documentclass[conference]{IEEEtran}
+  \def\usingieee{1}
+}{%
+  \documentclass[10pt,twocolumn]{article}
+  \usepackage[margin=0.75in]{geometry}
+  \newcommand{\IEEEauthorblockN}[1]{##1\\}
+  \newcommand{\IEEEauthorblockA}[1]{\small ##1}
+  \newenvironment{IEEEkeywords}{\par\noindent\textbf{\textit{Index Terms}---}}{\par}
+}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{multirow}
+\usepackage{cite}
+\usepackage{xcolor}
+\usepackage{tikz}
+\usetikzlibrary{positioning,arrows.meta,fit,calc}
+\usepackage[hidelinks]{hyperref}
+
+\newcommand{\fillme}[1]{\textcolor{red}{#1}}   % placeholder for text still to be written
+\newcommand{\tbd}{\textcolor{red}{TBD}}         % an experiment result not yet measured
+\newcommand{\figorplaceholder}[2]{%
+  \IfFileExists{#1}{\includegraphics[width=#2]{#1}}%
+  {\fbox{\parbox[c][3cm][c]{0.9\columnwidth}{\centering\fillme{figure: \detokenize{#1}\\(produced by analyze.py)}}}}}
+
+\begin{document}
+
+\title{RG-MMT: Reliability-Gated Multimodal Multiple-Instance Transformer for Leak-Free EEG--Face Emotion Recognition}
+
+\author{\IEEEauthorblockN{Kartikay}
+\IEEEauthorblockA{Department of \fillme{[Department]}, \fillme{[College / University]}\\
+\fillme{[email]}}}
+
+\maketitle
+
+\begin{abstract}
+Recent EEG--face fusion models on the DEAP dataset report 96--98\% accuracy, but most evaluate with random splits over short segments, so seconds from the same 60-s trial appear in both training and test sets. They also assume a visible face in every frame, which restricts them to the 22 of 32 DEAP participants with video. We re-implement a recent IEEE Access fusion model and show that its accuracy falls from \tbd{}\% to \tbd{}\% when trials, rather than segments, are held out. We then propose RG-MMT, a 0.25M-parameter model (4.7~ms per trial on a CPU, against 4.2M parameters and 1.2~s for the re-implemented baseline) that (i) fuses EEG and facial features with bidirectional cross-modal attention, (ii) weights the face in every 4-s segment by its measured detection reliability, (iii) is trained with modality, face-segment and electrode dropout so that one model serves EEG+face, EEG-only and face-only inputs, and (iv) predicts the trial label through attention-based multiple-instance pooling. Under leak-free trial-wise 10-fold cross-validation, RG-MMT reaches \tbd{}\% balanced accuracy for valence and \tbd{}\% for arousal on all 32 participants, and in leave-one-subject-out evaluation \tbd{}\% and \tbd{}\%. When the face is removed at test time it loses \tbd{} points, while the baseline drops to \tbd{}\%. On the 2025 AFFEC dataset (72 participants, three-class perceived and felt affect), where the published baselines fuse face, gaze and skin conductance but not EEG, RG-MMT gives the first EEG--face fusion result: \tbd{}\% macro-F1 for felt valence versus \tbd{}\% for a gradient-boosting baseline under the same split, and \tbd{}\% subject-independent.
+\end{abstract}
+
+\noindent\fbox{\parbox{0.96\columnwidth}{\small\textcolor{red}{\textbf{Draft status.}} Method, protocols, implementation and model-cost measurements are complete. Every value shown as \tbd{} is an experimental result that has not been run yet; it will be filled from the released evaluation scripts. No result in this draft is estimated or simulated.}}
+
+\begin{IEEEkeywords}
+affective computing, EEG, facial expression, multimodal fusion, missing modality, multiple-instance learning, transformer, data leakage
+\end{IEEEkeywords}
+
+% ============================================================================
+\section{Introduction}
+\begin{figure*}[t]
+\centering
+\includegraphics[width=\textwidth]{figures/fig_architecture.pdf}
+\caption{RG-MMT. Per segment, EEG and face tokens are encoded separately (3), exchange information through cross-modal attention (4) and are weighted by a reliability gate driven by the face's measured confidence $r_t$ (5). The $T$ fused tokens are modelled over time (6) and pooled into one trial prediction by attention-based multiple-instance learning (7). Dropout of whole modalities, segments and electrodes during training lets one model run on any subset of inputs.}
+\label{fig:arch}
+\end{figure*}
+
+Emotion recognition from physiological and behavioural signals underpins adaptive human--computer interaction, mental-health monitoring and social robotics. Electroencephalography (EEG) captures internal cortical activity that is hard to fake, whereas the face is an external, easily recorded but voluntarily controllable cue. Combining the two is therefore attractive, and the DEAP dataset~\cite{deap}, which records both, is the standard benchmark.
+
+Three problems limit current EEG--face work on DEAP. First, \emph{evaluation leakage}: a 60-s trial is cut into 1- to 3-s pieces that are then shuffled into folds, so a test segment's neighbours are in the training set. An audit of 101 DEAP papers found that 87\% contained at least one such methodological flaw, and that segment-level $k$-fold validation alone lifts a near-chance classifier to almost 100\%~\cite{khan2025}. Second, \emph{the face is assumed present}: published fusion models use only the 22 participants with video and cannot run when the face is occluded or missing~\cite{safavi2025,milmer,guler2025}. Third, \emph{fusion and labels are coarse}: features are concatenated~\cite{safavi2025}, and one rating per minute is copied to every second, which the base paper itself names as a limitation.
+
+This paper takes the IEEE Access model of Safavi \emph{et al.}~\cite{safavi2025} as its base and makes five contributions:
+\begin{enumerate}
+\item \textbf{A leak-free benchmark}: we re-implement the base model and report it under its original random-segment split, under trial-wise 10-fold cross-validation and under leave-one-subject-out (LOSO), with balanced accuracy, macro-F1, the majority-class baseline and paired Wilcoxon tests.
+\item \textbf{Reliability-gated cross-modal fusion}: bidirectional cross-attention with a learned null token, followed by a per-segment gate whose face logit is shifted by the log of the face detector's confidence and coverage.
+\item \textbf{One model for any available input}: modality, segment and electrode dropout with auxiliary unimodal heads let a single network use all 32 participants and run with EEG only, face only, or four frontal electrodes.
+\item \textbf{A second, recent dataset}: we report EEG--face fusion on AFFEC~\cite{affec}, whose published baselines leave EEG out of fusion, under both its original pooled split and LOSO.
+\item \textbf{Trial-level multiple-instance learning}: a temporal transformer and gated-attention MIL pooling~\cite{ilse2018} map 15 segment embeddings to the trial label and show which seconds drove the prediction.
+\end{enumerate}
+
+% ============================================================================
+\section{Related Work}
+\textbf{EEG--face fusion on DEAP.} Safavi \emph{et al.}~\cite{safavi2025} encode 1-s, 40-channel signals with a two-layer transformer and five 64$\times$64 face frames with a CNN--LSTM, then concatenate the two feature vectors; they report 97.6--97.9\% on all four rating dimensions with 10-fold cross-validation. G\"uler and Patlar Akbulut~\cite{guler2025} compare GRU, LSTM and transformer fusion and report 97.8\%. Milmer~\cite{milmer} uses a fine-tuned Swin transformer, selects the top-$K$ face frames with attention MIL, and fuses tokens with a transformer, reporting 96.72\% on four classes while noting a large drop in the subject-independent setting. Du \emph{et al.}~\cite{du2024} use a 3-D CRNN with band attention. All of these use only the participants with face video.
+
+\textbf{Cross-attention and continuous fusion.} RMMT~\cite{rmmt2024} fuses EEG and face with residual cross-modal attention for continuous emotion, and MMHA-FNN~\cite{mmhafnn} reports 81.1\% with attention fusion versus 71.0\% with concatenation. MUPA$^2$E~\cite{mupa2e} processes EEG and face with one shared backbone under a subject-independent protocol and reports 70.1\%, falling to 62.7\% once a duration shortcut is removed, an example of how careful evaluation changes conclusions.
+
+\textbf{AFFEC.} Sekiavandi \emph{et al.}~\cite{affec} recorded 63-channel EEG, OpenFace facial action units, eye tracking and skin conductance from 72 participants rating perceived and felt arousal and valence for 84 short CREMA-D clips. Their fusion baseline combines eye tracking, action units and GSR with tree models and reaches 0.42--0.46 macro-F1 on three classes (chance 0.33) with a pooled 5-fold split; EEG is evaluated only on its own.
+
+\textbf{Evaluation practice.} Trial-wise splitting is standard in careful EEG emotion work~\cite{tsception}, and Khan \emph{et al.}~\cite{khan2025} quantify how segment-level splits, global feature selection and test-set hyper-parameter tuning inflate DEAP results by up to 46 points. To our knowledge, no EEG--face DEAP study reports both a leaky and a leak-free evaluation of the same model.
+
+% ============================================================================
+\section{Dataset and Evaluation Protocol}
+\subsection{DEAP}
+DEAP~\cite{deap} contains 32 participants who each watched 40 one-minute music videos while 32-channel EEG and peripheral signals were recorded. We use the preprocessed release: 128~Hz, EOG removed, 4--45~Hz band-pass, common average reference, a 3-s pre-trial baseline followed by 60~s of stimulus. Participants rated valence, arousal, dominance and liking on a 1--9 scale. Frontal face video at 50~fps exists for participants 1--22; participants 3, 5, 11 and 14 miss some of their last trials.
+
+\textbf{Trial alignment.} The preprocessed EEG is ordered by video identifier, whereas face videos are named by presentation order; we align them through the \texttt{Trial}$\rightarrow$\texttt{Experiment\_id} map in the participant ratings file. Our pipeline verifies that the ratings in that file equal the labels in the EEG files.
+
+\textbf{Labels.} Binary valence and arousal use high $=$ rating $>5$; the four-class task uses valence--arousal quadrants. Class priors are reported per fold.
+
+\subsection{AFFEC}
+AFFEC~\cite{affec} (Zenodo 10.5281/zenodo.14794876, BIDS format) contains, per trial, a short priming text followed by a $\sim$3-s video. We use 63-channel EEG (256~Hz) and the OpenFace stream (40~Hz): intensities and presence of 17--18 action units, head pose and gaze angles, with the per-frame tracking confidence and success flag. Trials are video events matched to ratings by stimulus file, and stream times follow the authors' devkit. Labels are three classes per target using the authors' per-target thresholds. EEG DE features are computed for three 1-s segments in five bands (1--45~Hz) minus a 1-s pre-stimulus baseline. Unlike DEAP, every participant has face data; missing or low-confidence frames still occur and are what the gate handles.
+
+\subsection{Protocols}
+\begin{itemize}
+\item \textbf{Segment-random (leaky)}: random 10-fold over 1-s segments, reproducing~\cite{safavi2025}. Used only for the replica.
+\item \textbf{Trial-wise}: within each participant, the 40 trials are split into 10 stratified folds; all segments of a trial stay together. One model is trained on the training trials of all participants.
+\item \textbf{LOSO}: one participant is held out per fold (32 folds; 12 participant groups on AFFEC).
+\item \textbf{Pooled} (AFFEC only): stratified 5-fold over all trials, as in~\cite{affec}; no trial is split, but the same people appear in training and test.
+\end{itemize}
+Early stopping uses a validation split carved from the training fold with the same grouping rule: 10\% of trials, or 10\% of participants for LOSO. Feature standardisation is fitted on the training fold only. The test fold is never used for any choice.
+
+% ============================================================================
+\section{Method}
+\subsection{Inputs}
+\textbf{EEG.} Each trial is split into $T{=}15$ non-overlapping 4-s segments. For each of the 32 EEG channels and four bands ($\theta$: 4--8, $\alpha$: 8--14, $\beta$: 14--31, $\gamma$: 31--45~Hz), we compute the differential entropy $h=\tfrac12\log(2\pi e\sigma^2)$~\cite{duan2013} and subtract the value of the same trial's 3-s baseline, which carries no information across trials. Peripheral channels are excluded so that zygomatic EMG and EOG cannot act as a hidden face channel.
+
+\textbf{Face.} Frames are sampled at 5~fps (20 per segment, of which 10 are kept). YuNet~\cite{yunet} gives a box and confidence $s\in[0,1]$; frames without a detection get $s{=}0$. Square crops are embedded by a frozen ViT-B/16 fine-tuned on FER2013 (\texttt{trpakov/vit-face-expression}), concatenating the 768-d class token with the seven expression probabilities. The segment reliability is
+\begin{equation}
+r_t=\frac{1}{F}\sum_{k=1}^{F}s_{t,k},\qquad s_{t,k}=0 \text{ if no face,}
+\end{equation}
+which combines coverage and confidence.
+
+
+
+\subsection{Segment encoders}
+The EEG encoder maps each channel's 4 band values to $d{=}64$, adds a learned electrode embedding and applies one transformer layer across electrodes. Electrodes can be masked, so the same weights accept any montage. The face encoder projects frame embeddings and pools them with attention restricted to valid frames, with $\log s_{t,k}$ added to the attention logit. This gives $\mathbf{e}_t,\mathbf{f}_t\in\mathbb{R}^d$ (Fig.~\ref{fig:arch}).
+
+\subsection{Cross-modal attention}
+Each modality attends to the other across all segments. A learned null token $\mathbf{n}$ is always attendable, so attention is defined even when the other modality is entirely missing:
+\begin{equation}
+\hat{\mathbf{e}}=\mathbf{e}+\mathrm{MHA}\big(\mathbf{e},[\mathbf{n};\mathbf{f}],[\mathbf{n};\mathbf{f}]\big),
+\end{equation}
+with key masking of absent face segments, followed by a feed-forward layer; $\hat{\mathbf{f}}$ is symmetric.
+
+\subsection{Reliability gate}
+Per segment, two logits compete in a softmax:
+\begin{align}
+\boldsymbol{\alpha}_t&=\operatorname{softmax}\!\big(g_e(\hat{\mathbf{e}}_t),\; g_f([\hat{\mathbf{f}}_t; r_t])+\log r_t\big),\\
+\mathbf{z}_t&=\alpha^{e}_t\,\hat{\mathbf{e}}_t+\alpha^{f}_t\,\hat{\mathbf{f}}_t .
+\end{align}
+The $\log r_t$ term makes $\alpha^f_t{=}0$ exactly when no face is seen and down-weights low-confidence segments, while $g_f$ still learns when a confident face is uninformative.
+
+\subsection{Temporal modelling and MIL pooling}
+$\{\mathbf{z}_t\}$ plus positional embeddings pass through a two-layer transformer. Gated-attention MIL~\cite{ilse2018} pools them into the trial vector:
+\begin{equation}
+a_t=\operatorname{softmax}_t\!\big(\mathbf{w}^\top(\tanh(\mathbf{V}\mathbf{z}_t)\odot\sigma(\mathbf{U}\mathbf{z}_t))\big),\quad
+\mathbf{h}=\sum_t a_t\mathbf{z}_t .
+\end{equation}
+
+\subsection{Training objective and robustness training}
+\begin{equation}
+\mathcal{L}=\mathrm{CE}_w(\hat y,y)+\lambda\big[\mathrm{CE}_w(\hat y_e,y)+\mathrm{CE}_w(\hat y_f,y)\big],
+\end{equation}
+where $\hat y_e,\hat y_f$ come from auxiliary heads on the pre-fusion EEG and face tokens, $\mathrm{CE}_w$ is class-weighted cross-entropy with 0.05 label smoothing, and $\lambda{=}0.3$. During training the whole face is dropped with $p{=}0.3$, single face segments with $p{=}0.15$, the EEG with $p{=}0.1$ when a face remains, and each electrode with $p{=}0.1$. For LOSO we optionally add a subject classifier behind a gradient-reversal layer.
+
+% ============================================================================
+\section{Experimental Setup}
+\textbf{Baseline replica.} We follow~\cite{safavi2025}: 1-s inputs of 40 channels after 3-s baseline subtraction; linear projection, no positional encoding, two encoder layers, six heads ($d{=}48$, not stated in the paper); a four-layer CNN producing $768{\times}2{\times}2$ (our unpadded convolutions give this stated shape) followed by an LSTM(128); concatenation and an MLP; Adam, learning rate $10^{-3}$, batch 64, 10 epochs. The AFEW-VA pre-trained face weights are not public, so the CNN is trained from scratch. Trial-level scores average the 60 one-second probabilities.
+
+\textbf{RG-MMT.} AdamW (lr $10^{-3}$, weight decay $10^{-2}$), cosine schedule, batch 32, at most 80 epochs, early stopping on validation balanced accuracy (patience 20). 248k trainable parameters versus 4.24M for the replica. All runs on one Colab T4.
+
+\textbf{Pipeline verification.} Before any real run, the full pipeline (feature extraction, alignment, training, all splits, analysis) was executed end-to-end on synthetic data written in the exact DEAP and AFFEC file formats, with emotion-dependent signals planted in EEG band power and in face features. The extracted features recovered the planted signals (Pearson $r\approx0.9$ between felt valence and both frontal $\alpha$ DE and AU12), which confirms trial alignment between EEG, face and labels, including the presentation-order versus video-order mapping of DEAP and the re-zeroed face stream and truncated header files of AFFEC. Trial-wise and pooled splits assert that no trial, and LOSO that no participant, appears in both training and test. Synthetic accuracies are not reported: they say nothing about real performance.
+
+\textbf{Metrics.} Accuracy, balanced accuracy, macro-F1, ROC-AUC and the majority-class accuracy of the same test fold, as mean $\pm$ std over folds. Model comparisons use the two-sided Wilcoxon signed-rank test on per-participant accuracy.
+
+% ============================================================================
+\section{Results}
+\subsection{Model size and speed (measured)}
+\begin{table}[t]
+\centering\small\setlength{\tabcolsep}{3pt}
+\caption{Model size and inference cost per trial (measured)}
+\label{tab:cost}
+\begin{tabular}{lrrr}
+\toprule
+Model & Params & MFLOPs & CPU ms\\
+\midrule
+Replica~\cite{safavi2025}$^{\dagger}$ & 4,241,666 & 70,994 & 1245\\
+\textbf{RG-MMT}, DEAP & 248,088 & 22.8 & 4.7\\
+\textbf{RG-MMT}, AFFEC & 201,053 & 2.6 & 4.2\\
+\bottomrule
+\end{tabular}\\[2pt]
+{\footnotesize $^{\dagger}$One trial = 60 one-second windows. DEAP: 15 segments, 32 channels; AFFEC: 3 segments, 63 channels. Batch 1, PyTorch 2.14, 2 threads of an Intel Xeon at 2.8~GHz, median of 50 runs (20 for the replica); FLOPs from \texttt{torch.utils.flop\_counter}. RG-MMT's cost excludes feature extraction: on DEAP the frozen ViT-B/16 face embedding runs once per frame offline; on AFFEC the face features ship with the dataset. The replica's figure includes its face CNN, which it trains end-to-end.}
+\end{table}
+RG-MMT has 17$\times$ fewer parameters than the replica and needs 4--5~ms per 60-s DEAP trial on two CPU threads (Table~\ref{tab:cost}), so the fusion model itself is not the bottleneck for real-time use; face feature extraction is.
+
+\subsection{Recognition results}
+\begin{table}[t]
+\centering\small\setlength{\tabcolsep}{4pt}
+\caption{Base-paper replica: effect of the split (1-s segment accuracy, \%)}
+\label{tab:leak}
+\begin{tabular}{lccc}
+\toprule
+Split & Val. & Aro. & Shared trials\\
+\midrule
+Reported~\cite{safavi2025} & 97.64 & 97.78 & not stated\\
+Replica, segment-random & \tbd{} & \tbd{} & \tbd{}\\
+Replica, trial-wise & \tbd{} & \tbd{} & 0\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table}[t]
+\centering\small\setlength{\tabcolsep}{4pt}
+\caption{Leak-free comparison, trial-wise 10-fold, participants 1--22, trials with video (balanced accuracy, \%). $p$: Wilcoxon vs.\ replica}
+\label{tab:main}
+\begin{tabular}{lccc}
+\toprule
+Model & Val. & Aro. & $p$\\
+\midrule
+Majority class & \tbd{} & \tbd{} & --\\
+Replica~\cite{safavi2025}, trial vote & \tbd{} & \tbd{} & --\\
+RG-MMT, EEG only & \tbd{} & \tbd{} & \tbd{}\\
+RG-MMT, face only & \tbd{} & \tbd{} & \tbd{}\\
+\textbf{RG-MMT} & \tbd{} & \tbd{} & \tbd{}\\
+\midrule
+RG-MMT, all 32 & \tbd{} & \tbd{} & --\\
+RG-MMT, LOSO (32) & \tbd{} & \tbd{} & --\\
+RG-MMT, LOSO + adv. & \tbd{} & \tbd{} & --\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table}[t]
+\centering\small\setlength{\tabcolsep}{4pt}
+\caption{Ablation, trial-wise, 32 participants (balanced accuracy, \%)}
+\label{tab:abl}
+\begin{tabular}{lcc}
+\toprule
+Variant & Valence & Arousal\\
+\midrule
+Full RG-MMT & \tbd{} & \tbd{}\\
+-- cross-modal attention & \tbd{} & \tbd{}\\
+-- reliability gate (plain average) & \tbd{} & \tbd{}\\
+-- MIL (mean pooling) & \tbd{} & \tbd{}\\
+-- temporal transformer & \tbd{} & \tbd{}\\
+-- auxiliary heads & \tbd{} & \tbd{}\\
+-- modality / electrode dropout & \tbd{} & \tbd{}\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table}[t]
+\centering\small\setlength{\tabcolsep}{4pt}
+\caption{Robustness at test time, one trained model (valence balanced accuracy, \%). $^{*}$Replica receives black frames}
+\label{tab:rob}
+\begin{tabular}{lcc}
+\toprule
+Test condition & RG-MMT & Replica\\
+\midrule
+EEG + face & \tbd{} & \tbd{}\\
+50\% of face segments removed & \tbd{} & n/a\\
+Face removed$^{*}$ & \tbd{} & \tbd{}\\
+4 frontal electrodes only & \tbd{} & n/a\\
+EEG removed (face only) & \tbd{} & n/a\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table}[t]
+\centering\small\setlength{\tabcolsep}{3pt}
+\caption{AFFEC, three classes (macro-F1, \%; chance 33.3)}
+\label{tab:affec}
+\begin{tabular}{lcccc}
+\toprule
+Model & FV & FA & PV & PA\\
+\midrule
+Published fusion~\cite{affec} (no EEG) & 45.3 & 46.2 & 42.3 & 43.8\\
+\midrule
+\multicolumn{5}{l}{\textit{Pooled 5-fold}}\\
+GBDT, EEG + face & \tbd{} & \tbd{} & \tbd{} & \tbd{}\\
+RG-MMT, EEG only & \tbd{} & \tbd{} & \tbd{} & \tbd{}\\
+RG-MMT, face only & \tbd{} & \tbd{} & \tbd{} & \tbd{}\\
+\textbf{RG-MMT} & \tbd{} & \tbd{} & \tbd{} & \tbd{}\\
+\midrule
+\multicolumn{5}{l}{\textit{Subject-independent (12 groups)}}\\
+GBDT, EEG + face & \tbd{} & \tbd{} & \tbd{} & \tbd{}\\
+\textbf{RG-MMT} & \tbd{} & \tbd{} & \tbd{} & \tbd{}\\
+\bottomrule
+\end{tabular}\\[2pt]
+{\footnotesize F/P = felt/perceived, V/A = valence/arousal. The published row uses eye tracking, AUs and GSR, so it is a reference, not a like-for-like comparison.}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\figorplaceholder{figures/fig_robustness.png}{\columnwidth}
+\caption{Balanced accuracy of one RG-MMT model under degraded inputs.}
+\label{fig:rob}
+\end{figure}
+
+\textbf{Effect of leakage (Table~\ref{tab:leak}).} \tbd{}: the gap between the replica's segment-random and trial-wise accuracy, and the number of trials shared between training and test under each.
+
+\textbf{Main comparison (Table~\ref{tab:main}).} \tbd{}: RG-MMT versus the replica under the same trial-wise split, with Wilcoxon $p$-values, both against the majority-class baseline; then all 32 participants and LOSO.
+
+\textbf{Ablation (Table~\ref{tab:abl}).} \tbd{}: the cost of removing each component.
+
+\textbf{AFFEC (Table~\ref{tab:affec}).} \tbd{}: whether adding EEG to the face helps, RG-MMT against the GBDT baseline under the same split, and the drop from pooled to subject-independent.
+
+\textbf{Robustness (Table~\ref{tab:rob}, Fig.~\ref{fig:rob}).} \tbd{}: the accuracy lost by RG-MMT and by the replica when the face is removed at test time.
+
+% ============================================================================
+\section{Discussion and Limitations}
+Planned analysis (\tbd{}): the gate weights $\alpha^f$ against $r_t$ and against per-participant face-only accuracy, to test whether the gate follows face reliability.
+DEAP faces are mostly neutral, so a modest face contribution is expected and is consistent with~\cite{safavi2025}, who report about 53\% for face only. DEAP and AFFEC differ in stimulus length (60~s vs $\sim$3~s), labels (2 vs 3 classes) and face input (video vs action units), so their numbers are not comparable with each other; the temporal and MIL components have only three segments to work with on AFFEC. The face backbone is frozen and trained on posed FER2013 images, and the binary threshold at 5 produces imbalanced classes, which is why balanced accuracy is the primary metric.
+
+\section{Conclusion}
+Under a leak-free protocol, EEG--face emotion recognition on DEAP is far from solved. RG-MMT is a small model that fuses the two signals by reliability, uses all participants, and keeps working when the face or electrodes are missing. \tbd{}: headline numbers. Code, splits and per-trial predictions are released to support fair comparison.
+
+% ============================================================================
+\begin{thebibliography}{99}
+\bibitem{affec} M.~J.~Sekiavandi, L.~Dixen, J.~Fimland, S.~K.~Desu, A.-B.~Zserai, Y.~S.~Lee, M.~Barrett, and P.~Burelli, ``Advancing face-to-face emotion communication: A multimodal dataset (AFFEC),'' arXiv:2504.18969, 2025. Data: doi:10.5281/zenodo.14794876.
+\bibitem{deap} S.~Koelstra \emph{et al.}, ``DEAP: A database for emotion analysis using physiological signals,'' \emph{IEEE Trans. Affective Comput.}, vol.~3, no.~1, pp.~18--31, 2012.
+\bibitem{safavi2025} F.~Safavi, V.~R.~Venkannagari, D.~Parikh, and R.~K.~Vinjamuri, ``Deep fusion of neurophysiological and facial features for enhanced emotion detection,'' \emph{IEEE Access}, vol.~13, pp.~67434--67445, 2025.
+\bibitem{guler2025} S.~E.~G\"uler and F.~Patlar Akbulut, ``Multimodal emotion recognition: Emotion classification through the integration of EEG and facial expressions,'' \emph{IEEE Access}, vol.~13, pp.~24587--24603, 2025.
+\bibitem{milmer} Z.~Wang \emph{et al.}, ``Milmer: A framework for multiple instance learning based multimodal emotion recognition,'' \emph{Neurocomputing}, 2026, arXiv:2502.00547.
+\bibitem{khan2025} N.~N.~Khan, T.~Sweet, C.~A.~Harvey, C.~Knapp, D.~J.~Krusienski, and D.~E.~Thompson, ``The role of review process failures in affective state estimation: An empirical investigation of DEAP dataset,'' arXiv:2508.02417, 2025.
+\bibitem{mupa2e} S.~Gkikas, E.~Nichols, C.~Arzate Cruz, and R.~Gomez, ``MUPA$^2$E: Multimodal unified perception with asymmetric attention for emotion assessment,'' arXiv:2608.15999, 2026.
+\bibitem{du2024} Y.~Du, P.~Li, L.~Cheng \emph{et al.}, ``Attention-based 3D convolutional recurrent neural network model for multimodal emotion recognition,'' \emph{Front. Neurosci.}, 2024.
+\bibitem{rmmt2024} X.~Jin, J.~Xiao, L.~Jin, and X.~Zhang, ``Residual multimodal Transformer for expression-EEG fusion continuous emotion recognition,'' \emph{CAAI Trans. Intell. Technol.}, vol.~9, no.~5, pp.~1290--1304, 2024.
+\bibitem{mmhafnn} S.~Feng, Q.~Wu, K.~Zhang, and Y.~Song, ``A transformer-based multimodal fusion network for emotion recognition using EEG and facial expressions in hearing-impaired subjects,'' \emph{Sensors}, vol.~25, no.~20, Art.~6278, 2025.
+\bibitem{tsception} Y.~Ding \emph{et al.}, ``TSception: Capturing temporal dynamics and spatial asymmetry from EEG for emotion recognition,'' \emph{IEEE Trans. Affective Comput.}, vol.~14, pp.~2238--2250, 2023.
+\bibitem{ilse2018} M.~Ilse, J.~Tomczak, and M.~Welling, ``Attention-based deep multiple instance learning,'' in \emph{Proc. ICML}, 2018, pp.~2127--2136.
+\bibitem{duan2013} R.-N.~Duan, J.-Y.~Zhu, and B.-L.~Lu, ``Differential entropy feature for EEG-based emotion classification,'' in \emph{Proc. 6th IEEE/EMBS NER}, 2013, pp.~81--84.
+\bibitem{yunet} W.~Wu, H.~Peng, and S.~Yu, ``YuNet: A tiny millisecond-level face detector,'' \emph{Mach. Intell. Res.}, vol.~20, no.~5, pp.~656--665, 2023.
+\end{thebibliography}
+
+\end{document}

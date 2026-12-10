@@ -1,0 +1,14 @@
+# Colab already ships torch, torchvision, opencv-python, numpy, scipy, scikit-learn, pandas, matplotlib.
+# Only transformers (for the FER ViT face backbone) and tabulate usually need installing.
+torch>=2.1
+numpy>=1.24
+scipy>=1.10
+scikit-learn>=1.3
+pandas>=2.0
+matplotlib>=3.7
+opencv-python>=4.8      # needs cv2.FaceDetectorYN (YuNet), present since 4.5.4
+transformers>=4.40      # face backbone: trpakov/vit-face-expression
+torchvision>=0.16       # only for the resnet18 fallback backbone
+tabulate                # markdown tables in analyze.py
+mne>=1.6                # AFFEC: reading EDF EEG
+remotezip>=0.12         # AFFEC: read one participant at a time from Zenodo
